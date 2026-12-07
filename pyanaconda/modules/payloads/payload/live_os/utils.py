@@ -25,6 +25,34 @@ from pyanaconda.modules.payloads.base.utils import sort_kernel_version_list
 log = get_module_logger(__name__)
 
 
+def _get_kernel_version_list_from_modules(root_path):
+    """Get a list of installed kernel versions from /usr/lib/modules.
+
+    Fallback for system roots whose /boot contains no kernel images,
+    for example a live image whose kernel was never copied to /boot.
+    The kernel-core package installs the kernel image as
+    /usr/lib/modules/<version>/vmlinuz, so a directory only counts
+    as a kernel version if it contains that file.
+
+    :param root_path: a path to the system root
+    :return: a list of kernel versions
+    """
+    modules_dir = os.path.join(root_path, "usr/lib/modules")
+    kernel_version_list = []
+
+    if not os.path.isdir(modules_dir):
+        return kernel_version_list
+
+    for name in os.listdir(modules_dir):
+        if "-rescue-" in name:
+            continue
+
+        if os.path.isfile(os.path.join(modules_dir, name, "vmlinuz")):
+            kernel_version_list.append(name)
+
+    return kernel_version_list
+
+
 def get_kernel_version_list(root_path):
     """Get a list of installed kernel versions.
 
@@ -39,6 +67,17 @@ def get_kernel_version_list(root_path):
         f.split("/")[-1][8:] for f in files
         if os.path.isfile(f) and "-rescue-" not in f
     ]
+
+    if not kernel_version_list:
+        # The system root has no kernel images in /boot. This happens
+        # with live images whose /boot was left empty at image build
+        # time; without a fallback the installed system ends up with
+        # no kernel, initramfs or boot loader entries at all. Derive
+        # the versions from /usr/lib/modules instead, where the
+        # kernel packages always install their content.
+        log.info("No kernel images found in /boot of %s, "
+                 "falling back to /usr/lib/modules.", root_path)
+        kernel_version_list = _get_kernel_version_list_from_modules(root_path)
 
     sort_kernel_version_list(kernel_version_list)
     return kernel_version_list

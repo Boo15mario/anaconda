@@ -37,7 +37,6 @@ from pyanaconda.core.constants import (
     SETUP_ON_BOOT_DEFAULT,
     SETUP_ON_BOOT_ENABLED,
     STORAGE_MIN_RAM,
-    TEXT_ONLY_TARGET,
     THREAD_TIME_INIT,
     TIMEZONE_PRIORITY_GEOLOCATION,
     DisplayModes,
@@ -644,26 +643,34 @@ def reinitialize_locale(text_mode):
 def initialize_default_systemd_target(text_mode):
     """Initialize the default systemd target.
 
-    If we're in text mode, the resulting system should be too
-    unless the kickstart specified otherwise.
+    The default target of the installed system is deliberately not
+    preset from the display mode of the installer. Only a target set
+    by the kickstart (the skipx and xconfig commands) or through the
+    DBus API counts as an explicit choice.
 
-    NOTE:
+    If no target is set, the ConfigureSystemdDefaultTargetTask
+    decides during the installation: it switches the installed
+    system to the graphical target when a package providing
+    service(graphical-login) is installed, and falls back to the
+    text-only multi-user target otherwise. A text mode installation
+    of a graphical system therefore still boots into the graphical
+    target, while a headless system without a login manager keeps
+    the multi-user target.
 
-        Installation controlled via RDP is considered to be
-        a text mode installation, as the installation run itself
-        is effectively headless.
+    Upstream used to preset the multi-user target here for text
+    mode and RDP installations. The preset went through the same
+    DefaultTarget property as an explicit user choice, so it
+    silently disabled the login manager check of the installation
+    task and graphical systems installed in text mode booted to a
+    text-only login. The preset is intentionally not applied
+    anymore.
 
     :param text_mode: does the installer run in the text mode?
     """
-    if not is_module_available(SERVICES):
-        return
-
-    services_proxy = SERVICES.get_proxy()
-
-    if not services_proxy.DefaultTarget and (text_mode or flags.use_rd):
-        log.debug("no default systemd target set & in text/remote desktop mode - "
-                  "setting multi-user.target.")
-        services_proxy.DefaultTarget = TEXT_ONLY_TARGET
+    log.debug("Not presetting the default systemd target from the installer "
+              "display mode (text mode: %s); the target will be derived "
+              "from the installed system unless it was set explicitly.",
+              text_mode)
 
 
 def initialize_first_boot_action():

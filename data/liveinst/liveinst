@@ -38,6 +38,36 @@ stop_locale_sync_unit() {
     fi
 }
 
+# Start Orca if the live session's screen reader setting is enabled
+# and Orca is not already running. This has to happen in the user
+# session, before the re-exec: the installer runs as root, but the
+# screen reader must run as the user, on the user's AT-SPI bus -- the
+# bus address saved before the re-exec is what lets it read the
+# installer windows. Orca is left running when the installer exits;
+# a user who needs it for the installer needs it for the session.
+# Never fail: a problem here must not keep the installer from starting.
+start_orca_if_enabled() {
+    if ! command -v gsettings >/dev/null 2>&1; then
+        return 0
+    fi
+
+    if [ "$(gsettings get org.gnome.desktop.a11y.applications screen-reader-enabled 2>/dev/null)" != "true" ]; then
+        return 0
+    fi
+
+    if ! command -v orca >/dev/null 2>&1; then
+        return 0
+    fi
+
+    # Do not start a second Orca next to the one already running
+    if pgrep -u "$(id -u)" -f "bin/orca" >/dev/null 2>&1; then
+        return 0
+    fi
+
+    setsid orca </dev/null >/dev/null 2>&1 &
+    return 0
+}
+
 # Detect and save the wayland socket before re-exec
 if [ -n "$WAYLAND_DISPLAY" ]; then
     if [ -e "$WAYLAND_DISPLAY_SOCKET" ]; then
@@ -71,6 +101,7 @@ if [ "$(id -u)" -ne 0 ]; then
     fi
 
     start_locale_sync_unit
+    start_orca_if_enabled
     pkexec "$0" "$@"
     ret=$?
     stop_locale_sync_unit

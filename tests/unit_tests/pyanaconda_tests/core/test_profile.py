@@ -331,6 +331,14 @@ class ProfileConfigurationTestCase(unittest.TestCase):
             ENTERPRISE_PARTITIONING
         )
 
+    def test_accessos_profile(self):
+        self._check_default_profile(
+            "accessos",
+            ("accessos", ""),
+            ["fedora.conf", "fedora-workstation.conf", "accessos.conf"],
+            WORKSTATION_PARTITIONING
+        )
+
     def test_rhel_profiles(self):
         self._check_default_profile(
             "rhel",

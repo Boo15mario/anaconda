@@ -17,6 +17,7 @@ CLEANFILES = *~
 
 configdir           = $(sysconfdir)/$(PACKAGE_NAME)/profile.d
 dist_config_DATA    = \
+	accessos.conf \
 	almalinux.conf \
 	centos.conf \
 	circle.conf \

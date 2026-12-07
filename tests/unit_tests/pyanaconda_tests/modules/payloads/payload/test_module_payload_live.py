@@ -88,6 +88,42 @@ class LiveUtilsTestCase(unittest.TestCase):
 
             assert kernel_list == self._kernel_test_valid_list
 
+    def test_kernel_list_from_modules(self):
+        """Test get kernel list fallback to /usr/lib/modules."""
+        with tempfile.TemporaryDirectory() as temp:
+            # No kernels in /boot at all.
+            os.makedirs(os.path.join(temp, "boot"))
+
+            # Kernels are only in /usr/lib/modules/<version>/vmlinuz.
+            for version in ("1.2-3.x86_64", "1.2-4.x86_64"):
+                kernel_file = os.path.join(
+                    temp, "usr/lib/modules", version, "vmlinuz"
+                )
+                os.makedirs(os.path.dirname(kernel_file), exist_ok=True)
+                open(kernel_file, 'wb').close()
+
+            # A modules directory without a kernel image is not a kernel.
+            os.makedirs(os.path.join(temp, "usr/lib/modules", "9.9-9.x86_64"))
+
+            kernel_list = get_kernel_version_list(temp)
+
+            assert kernel_list == ["1.2-3.x86_64", "1.2-4.x86_64"]
+
+    def test_kernel_list_boot_preferred(self):
+        """Test that /boot kernels win over the /usr/lib/modules fallback."""
+        with tempfile.TemporaryDirectory() as temp:
+            boot_kernel = os.path.join(temp, "boot", "vmlinuz-1.2-3.x86_64")
+            os.makedirs(os.path.dirname(boot_kernel), exist_ok=True)
+            open(boot_kernel, 'wb').close()
+
+            modules_kernel = os.path.join(
+                temp, "usr/lib/modules", "1.2-4.x86_64", "vmlinuz"
+            )
+            os.makedirs(os.path.dirname(modules_kernel), exist_ok=True)
+            open(modules_kernel, 'wb').close()
+
+            assert get_kernel_version_list(temp) == ["1.2-3.x86_64"]
+
 
 class InstallFromImageTaskTestCase(unittest.TestCase):
     """Test the InstallFromImageTask class."""
