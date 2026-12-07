@@ -1,3 +1,41 @@
+Access OS fork
+==============
+
+This repository is Alek Balaberda's (Boo15mario) fork of
+`rhinstaller/anaconda <https://github.com/rhinstaller/anaconda>`_, maintained
+for Access OS -- a Fedora Remix based on Fedora 45. Access OS is not provided
+or supported by the Fedora Project or Red Hat, and this fork is not an
+official Fedora or Red Hat product.
+
+The working branch is ``access-os``, based on the upstream tag
+``anaconda-45.30``.
+
+Changes compared to upstream:
+
+1. **Live-install kernel fallback.** When the live image's ``/boot`` has no
+   kernel images, the installer falls back to ``/usr/lib/modules`` so the
+   installed system still gets its kernel, initramfs, and boot entries.
+
+2. **No display-mode preset for the default target.** The installer no longer
+   presets the installed system's default target from the installer's display
+   mode; the login-manager check decides, so graphical installs land on the
+   graphical target.
+
+3. **Access OS product profile.** A new ``accessos`` product profile
+   (``data/profile.d/accessos.conf``) layered on the Fedora Workstation
+   profile, selected automatically when the system's os-release ID is
+   ``accessos``.
+
+4. **Orca in the live installer.** The live installer launcher starts Orca
+   before the installer when the live session's screen-reader setting is
+   enabled, so the installer speaks for blind users.
+
+The license is unchanged: GPLv2, see ``COPYING``. Upstream copyright notices
+are retained.
+
+The upstream README follows below.
+
+
 Anaconda
 ========
 
