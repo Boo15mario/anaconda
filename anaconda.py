@@ -578,6 +578,9 @@ if __name__ == "__main__":
     # This should be done sooner and somewhere else once it is possible.
     startup_utils.initialize_first_boot_action()
 
+    # Preset the Access OS profile from the boot options, if requested.
+    startup_utils.initialize_access_os_profile()
+
     # Create pre-install snapshots
     from pykickstart.constants import SNAPSHOT_WHEN_PRE_INSTALL
 

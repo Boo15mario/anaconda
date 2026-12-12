@@ -34,8 +34,9 @@ from pyanaconda.core.constants import (
 from pyanaconda.modules.common.constants.services import SERVICES
 from pyanaconda.modules.common.errors.installation import NonCriticalInstallationError
 from pyanaconda.modules.common.task import TaskInterface
-from pyanaconda.modules.services.constants import SetupOnBootAction
+from pyanaconda.modules.services.constants import AccessOSProfile, SetupOnBootAction
 from pyanaconda.modules.services.installation import (
+    ApplyAccessOSProfileTask,
     ConfigureDefaultDesktopTask,
     ConfigureInitialSetupTask,
     ConfigurePostInstallationToolsTask,
@@ -98,6 +99,13 @@ class ServicesInterfaceTestCase(unittest.TestCase):
         self._check_dbus_property(
             "DefaultDesktop",
             "KDE"
+        )
+
+    def test_access_os_profile_property(self):
+        """Test the Access OS profile property."""
+        self._check_dbus_property(
+            "AccessOSProfile",
+            "arcade"
         )
 
     def test_setup_on_boot_property(self):
@@ -293,6 +301,7 @@ class ServicesTasksTestCase(unittest.TestCase):
         services_task_path = tasks[2]
         target_task_path = tasks[3]
         desktop_task_path = tasks[4]
+        profile_task_path = tasks[5]
 
         publisher.assert_called()
 
@@ -341,6 +350,15 @@ class ServicesTasksTestCase(unittest.TestCase):
         assert isinstance(obj, TaskInterface)
         assert isinstance(obj.implementation, ConfigureDefaultDesktopTask)
         assert obj.implementation._default_desktop == ""
+
+        # Access OS profile application
+        object_path = publisher.call_args_list[5][0][0]
+        obj = publisher.call_args_list[5][0][1]
+
+        assert profile_task_path == object_path
+        assert isinstance(obj, TaskInterface)
+        assert isinstance(obj.implementation, ApplyAccessOSProfileTask)
+        assert obj.implementation._profile == AccessOSProfile.UNSET
 
     @patch_dbus_publish_object
     def test_initial_setup_config_task_enable(self, publisher):
@@ -520,3 +538,109 @@ class ServicesTasksTestCase(unittest.TestCase):
 
             mock_is_installed.assert_called_once_with("cockpit.socket", root=sysroot)
             mock_enable.assert_called_once_with("cockpit.socket", root=sysroot)
+
+    def _create_arcade_sysroot(self, sysroot, with_es_de=True):
+        """Create a fake sysroot with the arcade templates in place."""
+        if with_es_de:
+            os.makedirs(os.path.join(sysroot, "usr/bin"))
+            with open(os.path.join(sysroot, "usr/bin/es-de"), "wt") as f:
+                f.write("fake es-de binary\n")
+
+        template_dir = os.path.join(
+            sysroot, "usr/share/access-os/arcade")
+        os.makedirs(template_dir)
+
+        for name in ("es-de-autostart.desktop", "es_settings.xml", "es_systems.xml"):
+            with open(os.path.join(template_dir, name), "wt") as f:
+                f.write("content of {}\n".format(name))
+
+    def _snapshot_tree(self, root):
+        """Return a dict of relative path -> content for a tree."""
+        snapshot = {}
+
+        for dirpath, _dirnames, filenames in os.walk(root):
+            for name in filenames:
+                path = os.path.join(dirpath, name)
+                with open(path, "rb") as f:
+                    snapshot[os.path.relpath(path, root)] = f.read()
+
+        return snapshot
+
+    def test_apply_access_os_profile_desktop(self):
+        """Test that the Desktop profile (and no choice) writes nothing."""
+        for profile in (AccessOSProfile.UNSET, AccessOSProfile.DESKTOP):
+            with tempfile.TemporaryDirectory() as sysroot:
+                self._create_arcade_sysroot(sysroot)
+                before = self._snapshot_tree(sysroot)
+
+                ApplyAccessOSProfileTask(
+                    sysroot=sysroot,
+                    access_os_profile=profile
+                ).run()
+
+                assert self._snapshot_tree(sysroot) == before
+
+    def test_apply_access_os_profile_arcade(self):
+        """Test that the Arcade profile installs the templates."""
+        with tempfile.TemporaryDirectory() as sysroot:
+            self._create_arcade_sysroot(sysroot)
+
+            task = ApplyAccessOSProfileTask(
+                sysroot=sysroot,
+                access_os_profile=AccessOSProfile.ARCADE
+            )
+            task.run()
+
+            expected = {
+                "etc/xdg/autostart/es-de.desktop": "es-de-autostart.desktop",
+                "etc/skel/.emulationstation/es_settings.xml": "es_settings.xml",
+                "etc/skel/.emulationstation/custom_systems/es_systems.xml":
+                    "es_systems.xml",
+            }
+
+            for target_path, template_name in expected.items():
+                with open(os.path.join(sysroot, target_path)) as f:
+                    assert f.read() == "content of {}\n".format(template_name)
+
+            # Running the task again converges to the same tree.
+            after_first_run = self._snapshot_tree(sysroot)
+            task.run()
+            assert self._snapshot_tree(sysroot) == after_first_run
+
+    def test_apply_access_os_profile_arcade_without_es_de(self):
+        """Test the Arcade profile without EmulationStation-DE."""
+        with tempfile.TemporaryDirectory() as sysroot:
+            self._create_arcade_sysroot(sysroot, with_es_de=False)
+            before = self._snapshot_tree(sysroot)
+
+            task = ApplyAccessOSProfileTask(
+                sysroot=sysroot,
+                access_os_profile=AccessOSProfile.ARCADE
+            )
+
+            with self.assertRaises(NonCriticalInstallationError):
+                task.run()
+
+            # Nothing was written.
+            assert self._snapshot_tree(sysroot) == before
+
+    def test_apply_access_os_profile_arcade_partial_failure(self):
+        """Test that one failed write does not stop the other writes."""
+        with tempfile.TemporaryDirectory() as sysroot:
+            self._create_arcade_sysroot(sysroot)
+
+            # Make the skeleton directory a file, so both writes
+            # below it fail.
+            os.makedirs(os.path.join(sysroot, "etc"))
+            with open(os.path.join(sysroot, "etc/skel"), "wt"):
+                pass
+
+            # The task returns normally despite the failed writes.
+            ApplyAccessOSProfileTask(
+                sysroot=sysroot,
+                access_os_profile=AccessOSProfile.ARCADE
+            ).run()
+
+            # The autostart entry was still installed.
+            path = os.path.join(sysroot, "etc/xdg/autostart/es-de.desktop")
+            assert os.path.isfile(path)

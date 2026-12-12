@@ -43,6 +43,7 @@ from pyanaconda.core.constants import (
 )
 from pyanaconda.core.hw import minimal_memory_needed
 from pyanaconda.core.i18n import _
+from pyanaconda.core.kernel import kernel_arguments
 from pyanaconda.core.payload import ProxyString, ProxyStringError
 from pyanaconda.core.product import (
     get_product_is_final_release,
@@ -83,6 +84,7 @@ from pyanaconda.modules.common.structures.timezone import (
 )
 from pyanaconda.modules.common.task import sync_run_task, wait_for_task
 from pyanaconda.modules.common.util import is_module_available
+from pyanaconda.modules.services.constants import AccessOSProfile
 from pyanaconda.screensaver import inhibit_screensaver
 
 stdout_log = get_stdout_logger()
@@ -671,6 +673,58 @@ def initialize_default_systemd_target(text_mode):
               "display mode (text mode: %s); the target will be derived "
               "from the installed system unless it was set explicitly.",
               text_mode)
+
+
+def initialize_access_os_profile():
+    """Initialize the Access OS profile from the boot options.
+
+    The Access OS profile of the installed system can be preselected
+    with the inst.accessos_profile boot option:
+
+        inst.accessos_profile=desktop
+        inst.accessos_profile=arcade
+
+    The preset is applied only when no profile has been set yet, so
+    an explicit choice made later -- in the GUI spoke or over DBus --
+    always wins. (Unlike the display mode preset removed by change
+    #2, this preset cannot disable any downstream derivation: the
+    spoke reads the property after startup and presents the
+    preselected value as the current choice, and nothing else is
+    derived from the profile.) Invalid values are logged and
+    ignored.
+
+    A kickstart command cannot preselect the profile: the kickstart
+    commands are provided by the pykickstart library and cannot be
+    added to this tree, so the boot option is the only preselection
+    channel for now. A consequence is that the choice is not
+    reproduced in the kickstart file generated on the target system.
+    """
+    if not is_module_available(SERVICES):
+        return
+
+    value = kernel_arguments.get("accessos_profile")
+
+    if value is None:
+        return
+
+    try:
+        profile = AccessOSProfile(value)
+    except ValueError:
+        log.warning("Ignoring an invalid value of the inst.accessos_profile "
+                    "boot option: %s", value)
+        return
+
+    services_proxy = SERVICES.get_proxy()
+
+    if services_proxy.AccessOSProfile:
+        log.debug("The Access OS profile is already set to %s; the "
+                  "inst.accessos_profile boot option is ignored.",
+                  services_proxy.AccessOSProfile)
+        return
+
+    services_proxy.AccessOSProfile = profile.value
+    log.debug("The Access OS profile is preset to %s by the "
+              "inst.accessos_profile boot option.", profile.value)
 
 
 def initialize_first_boot_action():

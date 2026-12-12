@@ -27,8 +27,9 @@ from pyanaconda.core.signal import Signal
 from pyanaconda.modules.common.base import KickstartService
 from pyanaconda.modules.common.constants.services import SERVICES
 from pyanaconda.modules.common.containers import TaskContainer
-from pyanaconda.modules.services.constants import SetupOnBootAction
+from pyanaconda.modules.services.constants import AccessOSProfile, SetupOnBootAction
 from pyanaconda.modules.services.installation import (
+    ApplyAccessOSProfileTask,
     ConfigureDefaultDesktopTask,
     ConfigureInitialSetupTask,
     ConfigurePostInstallationToolsTask,
@@ -60,6 +61,9 @@ class ServicesService(KickstartService):
 
         self.default_desktop_changed = Signal()
         self._default_desktop = ""
+
+        self.access_os_profile_changed = Signal()
+        self._access_os_profile = AccessOSProfile.UNSET
 
         self.setup_on_boot_changed = Signal()
         self._setup_on_boot = SetupOnBootAction.DEFAULT
@@ -201,6 +205,20 @@ class ServicesService(KickstartService):
         log.debug("Default desktop is set to %s.", desktop)
 
     @property
+    def access_os_profile(self):
+        """Access OS profile of the installed system."""
+        return self._access_os_profile
+
+    def set_access_os_profile(self, profile):
+        """Set the Access OS profile of the installed system.
+
+        :param profile: a value of the AccessOSProfile enum
+        """
+        self._access_os_profile = profile
+        self.access_os_profile_changed.emit()
+        log.debug("Access OS profile is set to %s.", profile.value)
+
+    @property
     def setup_on_boot(self):
         """Set up the installed system on the first boot."""
         return self._setup_on_boot
@@ -270,5 +288,9 @@ class ServicesService(KickstartService):
             ConfigureDefaultDesktopTask(
                 sysroot=conf.target.system_root,
                 default_desktop=self.default_desktop
+            ),
+            ApplyAccessOSProfileTask(
+                sysroot=conf.target.system_root,
+                access_os_profile=self.access_os_profile
             ),
         ]

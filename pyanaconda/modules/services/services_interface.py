@@ -23,7 +23,7 @@ from dasbus.typing import *  # pylint: disable=wildcard-import
 
 from pyanaconda.modules.common.base import KickstartModuleInterface
 from pyanaconda.modules.common.constants.services import SERVICES
-from pyanaconda.modules.services.constants import SetupOnBootAction
+from pyanaconda.modules.services.constants import AccessOSProfile, SetupOnBootAction
 
 
 @dbus_interface(SERVICES.interface_name)
@@ -37,6 +37,7 @@ class ServicesInterface(KickstartModuleInterface):
         self.watch_property("DisabledServices", self.implementation.disabled_services_changed)
         self.watch_property("DefaultTarget", self.implementation.default_target_changed)
         self.watch_property("DefaultDesktop", self.implementation.default_desktop_changed)
+        self.watch_property("AccessOSProfile", self.implementation.access_os_profile_changed)
         self.watch_property("SetupOnBoot", self.implementation.setup_on_boot_changed)
         self.watch_property("PostInstallToolsEnabled",
                             self.implementation.post_install_tools_enabled_changed)
@@ -112,6 +113,27 @@ class ServicesInterface(KickstartModuleInterface):
         :param desktop: a string with the desktop
         """
         self.implementation.set_default_desktop(desktop)
+
+    @property
+    def AccessOSProfile(self) -> Str:
+        """Access OS profile of the installed system."""
+        return self.implementation.access_os_profile.value
+
+    @AccessOSProfile.setter
+    @emits_properties_changed
+    def AccessOSProfile(self, profile: Str):
+        """Set the Access OS profile of the installed system.
+
+        Supported values are:
+            desktop
+            arcade
+
+        An empty string means that no profile was chosen; it is
+        handled exactly like the desktop profile.
+
+        :param profile: a string with the profile
+        """
+        self.implementation.set_access_os_profile(AccessOSProfile(profile))
 
     @property
     def SetupOnBoot(self) -> Int:

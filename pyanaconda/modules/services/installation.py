@@ -16,6 +16,7 @@
 # Red Hat, Inc.
 #
 import os
+import shutil
 from configparser import ConfigParser
 
 from pyanaconda.anaconda_loggers import get_module_logger
@@ -31,11 +32,12 @@ from pyanaconda.core.service import (
 from pyanaconda.core.util import get_anaconda_version_string
 from pyanaconda.modules.common.errors.installation import NonCriticalInstallationError
 from pyanaconda.modules.common.task import Task
-from pyanaconda.modules.services.constants import SetupOnBootAction
+from pyanaconda.modules.services.constants import AccessOSProfile, SetupOnBootAction
 
 log = get_module_logger(__name__)
 
 __all__ = [
+    "ApplyAccessOSProfileTask",
     "ConfigureDefaultDesktopTask",
     "ConfigureInitialSetupTask",
     "ConfigureServicesTask",
@@ -287,3 +289,96 @@ class ConfigureDefaultDesktopTask(Task):
         if self._default_desktop:
             with open(os.path.join(self._sysroot, "etc/sysconfig/desktop"), "wt") as f:
                 f.write("DESKTOP=%s\n" % self._default_desktop)
+
+
+class ApplyAccessOSProfileTask(Task):
+    """Installation task for applying the Access OS profile.
+
+    The Access OS profile is a per-install choice (Desktop or
+    Arcade) stored in the Services module. The Desktop profile --
+    and no choice at all -- leaves the target system exactly as
+    the payload delivered it: the image ships the arcade machinery
+    inert and this task is the only thing that ever activates it.
+
+    For the Arcade profile the task copies the templates shipped
+    in the target system to the system-wide autostart directory
+    and to the skeleton directory. Every user of the installed
+    system -- including users created after the installation,
+    whose home directories are seeded from the skeleton directory
+    -- then launches the EmulationStation-DE frontend at login,
+    with its configuration seeded from the templates. The desktop
+    session itself is not modified; quitting the frontend lands
+    on the normal desktop.
+
+    The task never fails the installation. Every write is guarded
+    individually and only logged on failure. The single deliberate
+    exception is a missing EmulationStation-DE on a system where
+    the Arcade profile was explicitly requested; that raises a
+    non-critical error, which is reported to the user without
+    failing the installation. Silently delivering a desktop setup
+    in that case would be worse.
+    """
+
+    # The EmulationStation-DE binary is the sentinel for the
+    # frontend being part of the target system.
+    ES_DE_PATH = "usr/bin/es-de"
+
+    # The templates are shipped by the access-os-arcade-config
+    # package in this directory of the target system.
+    TEMPLATE_DIR = "usr/share/access-os/arcade"
+
+    # The templates to install, as (template name, target path)
+    # pairs. All paths are relative to the root of the target
+    # system. Every write copies fixed template content to a
+    # fixed path, so running the task twice converges to the
+    # same result.
+    FILES = (
+        ("es-de-autostart.desktop", "etc/xdg/autostart/es-de.desktop"),
+        ("es_settings.xml", "etc/skel/.emulationstation/es_settings.xml"),
+        ("es_systems.xml", "etc/skel/.emulationstation/custom_systems/es_systems.xml"),
+    )
+
+    def __init__(self, sysroot, access_os_profile):
+        """Create a new Access OS profile task.
+
+        :param str sysroot: a path to the root of the target system
+        :param access_os_profile: an AccessOSProfile value to apply
+        """
+        super().__init__()
+        self._sysroot = sysroot
+        self._profile = access_os_profile
+
+    @property
+    def name(self):
+        return "Apply the Access OS profile"
+
+    def run(self):
+        if self._profile != AccessOSProfile.ARCADE:
+            log.debug("The Access OS profile is not set to Arcade, nothing to apply.")
+            return
+
+        if not os.path.isfile(os.path.join(self._sysroot, self.ES_DE_PATH)):
+            raise NonCriticalInstallationError(
+                _("The Arcade profile was selected, but EmulationStation-DE "
+                  "is not installed on the target system. The installation "
+                  "will continue with a desktop setup.")
+            )
+
+        for template_name, target_path in self.FILES:
+            self._install_template(template_name, target_path)
+
+    def _install_template(self, template_name, target_path):
+        """Copy one arcade template into place in the target system.
+
+        A failure is logged and otherwise ignored: a profile step
+        must never turn a working installation into a failed one.
+        """
+        source = os.path.join(self._sysroot, self.TEMPLATE_DIR, template_name)
+        target = os.path.join(self._sysroot, target_path)
+        log.debug("Installing the arcade template %s to %s.", source, target)
+
+        try:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.copyfile(source, target)
+        except OSError:
+            log.exception("Can't install the arcade template %s.", template_name)
