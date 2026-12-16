@@ -332,10 +332,19 @@ class ApplyAccessOSProfileTask(Task):
     # system. Every write copies fixed template content to a
     # fixed path, so running the task twice converges to the
     # same result.
+    #
+    # The skeleton paths follow the layout ES-DE 3.5.0 actually
+    # reads: its application data directory is ~/ES-DE (see
+    # getAppDataDirectory() in es-core/src/utils/FileSystemUtil.cpp),
+    # with the settings at ES-DE/settings/es_settings.xml and
+    # custom system definitions at ES-DE/custom_systems/es_systems.xml.
+    # The original change #5 seeded ~/.emulationstation instead,
+    # which ES-DE 3.5.0 never reads; Build 9 retargets the seed
+    # to ~/ES-DE (via /etc/skel/ES-DE).
     FILES = (
         ("es-de-autostart.desktop", "etc/xdg/autostart/es-de.desktop"),
-        ("es_settings.xml", "etc/skel/.emulationstation/es_settings.xml"),
-        ("es_systems.xml", "etc/skel/.emulationstation/custom_systems/es_systems.xml"),
+        ("es_settings.xml", "etc/skel/ES-DE/settings/es_settings.xml"),
+        ("es_systems.xml", "etc/skel/ES-DE/custom_systems/es_systems.xml"),
     )
 
     def __init__(self, sysroot, access_os_profile):

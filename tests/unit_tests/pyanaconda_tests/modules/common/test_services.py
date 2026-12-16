@@ -593,8 +593,8 @@ class ServicesTasksTestCase(unittest.TestCase):
 
             expected = {
                 "etc/xdg/autostart/es-de.desktop": "es-de-autostart.desktop",
-                "etc/skel/.emulationstation/es_settings.xml": "es_settings.xml",
-                "etc/skel/.emulationstation/custom_systems/es_systems.xml":
+                "etc/skel/ES-DE/settings/es_settings.xml": "es_settings.xml",
+                "etc/skel/ES-DE/custom_systems/es_systems.xml":
                     "es_systems.xml",
             }
 
