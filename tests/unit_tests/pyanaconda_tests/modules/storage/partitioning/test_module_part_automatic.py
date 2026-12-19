@@ -53,6 +53,8 @@ from pyanaconda.modules.storage.partitioning.automatic.resizable_module import (
 from pyanaconda.modules.storage.partitioning.automatic.utils import (
     get_default_partitioning,
     get_disks_for_implicit_partitions,
+    schedule_volumes,
+    validate_mount_point_disks,
 )
 from pyanaconda.modules.storage.partitioning.specification import PartSpec
 from pyanaconda.modules.storage.partitioning.validate import StorageValidateTask
@@ -103,6 +105,7 @@ class AutopartitioningInterfaceTestCase(unittest.TestCase):
             'partitioning-scheme': get_variant(Int, AUTOPART_TYPE_LVM_THINP),
             'file-system-type': get_variant(Str, 'ext4'),
             'excluded-mount-points': get_variant(List[Str], ['/home', '/boot', 'swap']),
+            'mount-point-disks': get_variant(Dict[Str, Str], {'/': 'sda', '/home': 'sdb'}),
             'reformatted-mount-points': get_variant(List[Str], ['/']),
             'removed-mount-points': get_variant(List[Str], ['/boot', 'bootloader']),
             'reused-mount-points': get_variant(List[Str], ['/home']),
@@ -1237,3 +1240,159 @@ class AutomaticPartitioningUtilsTestCase(unittest.TestCase):
                 requests=requests
             ) == \
             [disk_1, disk_2]
+
+    @staticmethod
+    def _get_disk(name):
+        disk = Mock()
+        disk.name = name
+        return disk
+
+    @staticmethod
+    def _get_pv(disk):
+        pv = Mock()
+        pv.disks = {disk}
+        return pv
+
+    @staticmethod
+    def _get_lv_requests():
+        return [
+            PartSpec(
+                mountpoint="/",
+                fstype="xfs",
+                size=Size("1 GiB"),
+                max_size=Size("70 GiB"),
+                grow=True,
+                lv=True
+            ),
+            PartSpec(
+                mountpoint="/home",
+                fstype="xfs",
+                size=Size("512 MiB"),
+                grow=True,
+                lv=True
+            ),
+            PartSpec(
+                fstype="swap",
+                size=Size("2 GiB"),
+                lv=True
+            )
+        ]
+
+    def test_validate_mount_point_disks(self):
+        """Test the validate_mount_point_disks function."""
+        disks = [self._get_disk("sda"), self._get_disk("sdb"), self._get_disk("sdc")]
+        requests = self._get_lv_requests()
+
+        # No assignments are always valid.
+        validate_mount_point_disks({}, disks, requests, AUTOPART_TYPE_BTRFS)
+        validate_mount_point_disks(None, disks, requests, AUTOPART_TYPE_PLAIN)
+
+        # Valid assignments.
+        validate_mount_point_disks(
+            {"/": "sda", "/home": "sdb"}, disks, requests, AUTOPART_TYPE_LVM
+        )
+        validate_mount_point_disks(
+            {"/": "sda", "/home": "sdb"}, disks, requests, AUTOPART_TYPE_LVM_THINP
+        )
+        validate_mount_point_disks(
+            {"/home": "sdb"}, disks, requests, AUTOPART_TYPE_LVM
+        )
+
+        # Assignments are supported only for the LVM schemes.
+        with pytest.raises(StorageError):
+            validate_mount_point_disks(
+                {"/": "sda", "/home": "sdb"}, disks, requests, AUTOPART_TYPE_BTRFS
+            )
+
+        with pytest.raises(StorageError):
+            validate_mount_point_disks(
+                {"/": "sda", "/home": "sdb"}, disks, requests, AUTOPART_TYPE_PLAIN
+            )
+
+        # The assigned disk is not available.
+        with pytest.raises(StorageError):
+            validate_mount_point_disks(
+                {"/": "sda", "/home": "sdd"}, disks, requests, AUTOPART_TYPE_LVM
+            )
+
+        # The assigned mount point has no partitioning request.
+        with pytest.raises(StorageError):
+            validate_mount_point_disks(
+                {"/": "sda", "/var": "sdb"}, disks, requests, AUTOPART_TYPE_LVM
+            )
+
+        # The root and home mount points cannot share a disk.
+        with pytest.raises(StorageError):
+            validate_mount_point_disks(
+                {"/": "sda", "/home": "sda"}, disks, requests, AUTOPART_TYPE_LVM
+            )
+
+    def test_schedule_volumes_without_mount_point_disks(self):
+        """Test the schedule_volumes function without disk assignments."""
+        storage = Mock()
+        storage.default_fstype = "xfs"
+
+        pv_1 = self._get_pv(self._get_disk("sda"))
+        pv_2 = self._get_pv(self._get_disk("sdb"))
+
+        schedule_volumes(
+            storage,
+            devices=[pv_1, pv_2],
+            scheme=AUTOPART_TYPE_LVM,
+            requests=self._get_lv_requests()
+        )
+
+        # A single volume group is created from all the member devices.
+        storage.new_vg.assert_called_once_with(parents=[pv_1, pv_2])
+
+        # All the logical volumes are created in the volume group.
+        container = storage.new_vg.return_value
+        assert storage.new_lv.call_count == 3
+
+        for lv_call in storage.new_lv.call_args_list:
+            assert lv_call.kwargs["parents"] == [container]
+
+    def test_schedule_volumes_with_mount_point_disks(self):
+        """Test the schedule_volumes function with disk assignments."""
+        storage = Mock()
+        storage.default_fstype = "xfs"
+
+        vg_root = Mock()
+        vg_root.size = Size("100 GiB")
+        vg_home = Mock()
+        vg_home.size = Size("100 GiB")
+        storage.new_vg.side_effect = [vg_root, vg_home]
+
+        pv_1 = self._get_pv(self._get_disk("sda"))
+        pv_2 = self._get_pv(self._get_disk("sdb"))
+        pv_3 = self._get_pv(self._get_disk("sdc"))
+        vg_root.parents = [pv_1]
+        vg_home.parents = [pv_2]
+
+        schedule_volumes(
+            storage,
+            devices=[pv_1, pv_2, pv_3],
+            scheme=AUTOPART_TYPE_LVM,
+            requests=self._get_lv_requests(),
+            mount_point_disks={"/": "sda", "/home": "sdb"}
+        )
+
+        # A separate volume group is created for each assigned disk,
+        # from the member devices of that disk only.
+        assert storage.new_vg.call_args_list == [
+            call(parents=[pv_1]),
+            call(parents=[pv_2])
+        ]
+
+        # The root and swap volumes are created in the root volume group
+        # and the home volume in the home volume group.
+        parents_by_mountpoint = {}
+
+        for lv_call in storage.new_lv.call_args_list:
+            parents_by_mountpoint[lv_call.kwargs["mountpoint"]] = lv_call.kwargs["parents"]
+
+        assert parents_by_mountpoint == {
+            "/": [vg_root],
+            "/home": [vg_home],
+            None: [vg_root]
+        }

@@ -21,7 +21,7 @@ import parted
 from blivet.devices.luks import LUKSDevice
 from blivet.devices.lvm import DEFAULT_THPOOL_RESERVE
 from blivet.devices.partition import FALLBACK_DEFAULT_PART_SIZE, PartitionDevice
-from blivet.errors import NoDisksError, NotEnoughFreeSpaceError
+from blivet.errors import NoDisksError, NotEnoughFreeSpaceError, StorageError
 from blivet.formats import get_format
 from blivet.formats.luks import LUKS2PBKDFArgs
 from blivet.partitioning import get_free_regions, get_next_partition_type
@@ -262,6 +262,43 @@ def schedule_implicit_partitions(storage, disks, scheme, encrypted=False, luks_f
     return devs
 
 
+def validate_mount_point_disks(mount_point_disks, disks, requests, scheme):
+    """Validate the mount point to disk assignments.
+
+    :param mount_point_disks: a dictionary of mount points and disk names
+    :param disks: a list of candidate disks for the partitioning
+    :param requests: a list of partitioning requests
+    :param scheme: a type of the partitioning scheme
+    :raise StorageError: if an assignment cannot be honored
+    """
+    if not mount_point_disks:
+        return
+
+    if scheme not in (AUTOPART_TYPE_LVM, AUTOPART_TYPE_LVM_THINP):
+        raise StorageError(_("Mount point disk assignments are supported "
+                               "only for the LVM partitioning schemes."))
+
+    disk_names = {disk.name for disk in disks}
+    mount_points = {request.mountpoint for request in requests if request.lv}
+
+    for mount_point, disk_name in mount_point_disks.items():
+        if mount_point not in mount_points:
+            raise StorageError(_("No partitioning request found for the mount "
+                                 "point '{}' with an assigned disk.").format(mount_point))
+
+        if disk_name not in disk_names:
+            raise StorageError(_("The disk '{}' assigned to the mount point '{}' "
+                                 "is not available for the partitioning.")
+                               .format(disk_name, mount_point))
+
+    root_disk = mount_point_disks.get("/")
+    home_disk = mount_point_disks.get("/home")
+
+    if root_disk and home_disk and root_disk == home_disk:
+        raise StorageError(_("The mount points '/' and '/home' cannot be "
+                             "assigned to the same disk '{}'.").format(root_disk))
+
+
 def get_default_partitioning():
     """Get the default partitioning requests.
 
@@ -459,7 +496,7 @@ def schedule_partitions(storage, disks, implicit_devices, scheme, requests, encr
 
 
 def schedule_volumes(storage, devices, scheme, requests, encrypted=False,
-                     luks_fmt_args=None):
+                     luks_fmt_args=None, mount_point_disks=None):
     """Schedule creation of autopart lvm/btrfs/stratis volumes.
 
     Dispatches to scheme-specific helpers that handle container and volume
@@ -477,12 +514,16 @@ def schedule_volumes(storage, devices, scheme, requests, encrypted=False,
     :type encrypted: bool
     :param luks_fmt_args: arguments for the LUKS format constructor
     :type luks_fmt_args: dict
+    :param mount_point_disks: a dictionary of mount points and disk names
+                              with the disks the mount points are pinned to,
+                              or None for no pinning
     """
     if not devices:
         return
 
     if scheme in (AUTOPART_TYPE_LVM, AUTOPART_TYPE_LVM_THINP):
-        _schedule_lvm_volumes(storage, devices, scheme, requests, encrypted)
+        _schedule_lvm_volumes(storage, devices, scheme, requests, encrypted,
+                              mount_point_disks)
     elif scheme == AUTOPART_TYPE_BTRFS:
         _schedule_btrfs_volumes(storage, devices, requests, encrypted)
     elif scheme == AUTOPART_TYPE_STRATIS:
@@ -512,8 +553,16 @@ def _encrypt_devices(storage, devices, format_name):
     return luks_devices
 
 
-def _schedule_lvm_volumes(storage, devices, scheme, requests, encrypted=False):
-    """Schedule creation of an LVM volume group and logical volumes.
+def _schedule_lvm_volumes(storage, devices, scheme, requests, encrypted=False,
+                          mount_point_disks=None):
+    """Schedule creation of LVM volume groups and logical volumes.
+
+    Without mount point disk assignments, a single volume group is
+    created from all the member devices. With assignments, a separate
+    volume group is created for each disk with pinned mount points,
+    holding only the member devices of that disk; requests without an
+    assignment go to the volume group of the disk pinned to "/" or,
+    if "/" is not pinned, to the first created volume group.
 
     :param storage: the storage object
     :type storage: an instance of InstallerStorage
@@ -525,15 +574,75 @@ def _schedule_lvm_volumes(storage, devices, scheme, requests, encrypted=False):
     :type requests: list of :class:`~.storage.partspec.PartSpec` instances
     :param encrypted: encrypt the member devices
     :type encrypted: bool
+    :param mount_point_disks: a dictionary of mount points and disk names
+                              with the disks the mount points are pinned to,
+                              or None for no pinning
     """
     if encrypted:
         pvs = _encrypt_devices(storage, devices, "lvmpv")
     else:
         pvs = devices
 
-    container = storage.new_vg(parents=pvs)
-    storage.create_device(container)
+    if not mount_point_disks:
+        container = storage.new_vg(parents=pvs)
+        storage.create_device(container)
+        _schedule_lvm_logical_volumes(storage, container, scheme, requests)
+        return
 
+    # Create a separate volume group for each disk with pinned mount
+    # points, from the member devices of that disk only.
+    containers = {}
+
+    for disk_name in mount_point_disks.values():
+        if disk_name in containers:
+            continue
+
+        disk_pvs = [pv for pv in pvs
+                    if disk_name in {disk.name for disk in pv.disks}]
+
+        if not disk_pvs:
+            raise StorageError(_("No member devices found on the disk '{}' "
+                                 "with assigned mount points.").format(disk_name))
+
+        container = storage.new_vg(parents=disk_pvs)
+        storage.create_device(container)
+        containers[disk_name] = container
+        log.debug("Created the volume group %s for the disk %s.", container.name, disk_name)
+
+    for pv in pvs:
+        if not any(pv in container.parents for container in containers.values()):
+            log.warning("The member device %s is not a part of any volume group "
+                        "with assigned mount points.", pv.name)
+
+    # Requests without an assignment are placed in the volume group
+    # of the disk pinned to "/" or the first created volume group.
+    default_disk = mount_point_disks.get("/", next(iter(containers)))
+
+    requests_by_disk = {disk_name: [] for disk_name in containers}
+
+    for request in requests:
+        if not request.lv:
+            continue
+
+        disk_name = mount_point_disks.get(request.mountpoint, default_disk)
+        requests_by_disk[disk_name].append(request)
+
+    for disk_name, container in containers.items():
+        _schedule_lvm_logical_volumes(storage, container, scheme,
+                                      requests_by_disk[disk_name])
+
+
+def _schedule_lvm_logical_volumes(storage, container, scheme, requests):
+    """Schedule creation of logical volumes in a volume group.
+
+    :param storage: the storage object
+    :type storage: an instance of InstallerStorage
+    :param container: a volume group for the logical volumes
+    :param scheme: AUTOPART_TYPE_LVM or AUTOPART_TYPE_LVM_THINP
+    :type scheme: int
+    :param requests: list of partitioning requests
+    :type requests: list of :class:`~.storage.partspec.PartSpec` instances
+    """
     thinp = scheme == AUTOPART_TYPE_LVM_THINP
     pool = None
 

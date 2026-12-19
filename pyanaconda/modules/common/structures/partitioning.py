@@ -32,6 +32,7 @@ class PartitioningRequest(DBusData):
         self._partitioning_scheme = conf.storage.default_scheme
         self._file_system_type = ""
         self._excluded_mount_points = []
+        self._mount_point_disks = {}
         self._reformatted_mount_points = []
         self._reused_mount_points = []
         self._removed_mount_points = []
@@ -97,6 +98,32 @@ class PartitioningRequest(DBusData):
         :return: a list of mount points
         """
         return self._excluded_mount_points
+
+    @property
+    def mount_point_disks(self) -> Dict[Str, Str]:
+        """Disks pinned to mount points.
+
+        Create the mount point on the given disk during the
+        partitioning. Without an assignment, the mount point can
+        be created on any of the selected disks.
+
+        Only the LVM and LVM thin provisioning schemes support
+        the assignments. Each pinned mount point is placed in
+        a volume group created only on its disk, so two mount
+        points pinned to different disks never share a volume
+        group. Mount points without an assignment are placed
+        in the volume group of the disk pinned to "/" or, if
+        "/" is not pinned, in the first pinned volume group.
+
+        For example: {"/": "sda", "/home": "sdb"}
+
+        :return: a dictionary of mount points and disk names
+        """
+        return self._mount_point_disks
+
+    @mount_point_disks.setter
+    def mount_point_disks(self, disks: Dict[Str, Str]):
+        self._mount_point_disks = disks
 
     @property
     def hibernation(self) -> Bool:

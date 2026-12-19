@@ -43,6 +43,7 @@ from pyanaconda.modules.storage.partitioning.automatic.utils import (
     schedule_implicit_partitions,
     schedule_partitions,
     schedule_volumes,
+    validate_mount_point_disks,
 )
 from pyanaconda.modules.storage.partitioning.interactive.utils import destroy_device
 from pyanaconda.modules.storage.partitioning.manual.utils import reformat_device
@@ -269,7 +270,8 @@ class AutomaticPartitioningTask(NonInteractivePartitioningTask):
         # Do the autopart.
         create_implicit_partitions = not self._implicit_partitions_reused(storage, self._request)
         self._do_autopart(storage, scheme, requests, encrypted, luks_format_args,
-                          create_implicit_partitions)
+                          create_implicit_partitions,
+                          mount_point_disks=self._request.mount_point_disks)
 
         self._schedule_existing_mountpoints(storage, self._request)
 
@@ -379,7 +381,7 @@ class AutomaticPartitioningTask(NonInteractivePartitioningTask):
 
     @staticmethod
     def _do_autopart(storage, scheme, requests, encrypted=False, luks_fmt_args=None,
-                     create_implicit_partitions=True):
+                     create_implicit_partitions=True, mount_point_disks=None):
         """Perform automatic partitioning.
 
         :param storage: an instance of Blivet
@@ -387,10 +389,14 @@ class AutomaticPartitioningTask(NonInteractivePartitioningTask):
         :param requests: list of partitioning requests
         :param encrypted: encrypt the scheduled partitions
         :param luks_fmt_args: arguments for the LUKS format constructor
+        :param mount_point_disks: a dictionary of mount points and disk names
+                                  with the disks the mount points are pinned to,
+                                  or None for no pinning
         """
         log.debug("scheme: %s", scheme)
         log.debug("requests:\n%s", "".join([str(p) for p in requests]))
         log.debug("encrypted: %s", encrypted)
+        log.debug("mount_point_disks: %s", mount_point_disks)
         log.debug("storage.disks: %s", [d.name for d in storage.disks])
         log.debug("storage.partitioned: %s",
                   [d.name for d in storage.partitioned if d.format.supported])
@@ -400,10 +406,21 @@ class AutomaticPartitioningTask(NonInteractivePartitioningTask):
         disks = get_candidate_disks(storage)
         log.debug("candidate disks: %s", [d.name for d in disks])
 
+        if mount_point_disks:
+            validate_mount_point_disks(mount_point_disks, disks, requests, scheme)
+
         # Schedule implicit partitions.
         devs = []
         if create_implicit_partitions:
             extra_disks = get_disks_for_implicit_partitions(disks, scheme, requests)
+
+            if mount_point_disks:
+                # Create the implicit partitions only on the disks with
+                # assigned mount points. The other selected disks are
+                # left out of the automatic partitioning.
+                extra_disks = [disk for disk in extra_disks
+                               if disk.name in mount_point_disks.values()]
+
             devs = schedule_implicit_partitions(
                 storage, extra_disks, scheme, encrypted, luks_fmt_args
             )
@@ -413,7 +430,8 @@ class AutomaticPartitioningTask(NonInteractivePartitioningTask):
 
         # run the autopart function to allocate and grow partitions
         do_partitioning(storage, boot_disk=storage.bootloader.stage1_disk)
-        schedule_volumes(storage, devs, scheme, requests, encrypted, luks_fmt_args)
+        schedule_volumes(storage, devs, scheme, requests, encrypted, luks_fmt_args,
+                         mount_point_disks=mount_point_disks)
 
         # grow LVs and stratis filesystems
         grow_lvm(storage)
