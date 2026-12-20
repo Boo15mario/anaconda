@@ -628,11 +628,17 @@ def _schedule_lvm_volumes(storage, devices, scheme, requests, encrypted=False,
         requests_by_disk[disk_name].append(request)
 
     for disk_name, container in containers.items():
+        pinned_mountpoints = [mount_point
+                              for mount_point, pinned_disk
+                              in mount_point_disks.items()
+                              if pinned_disk == disk_name]
         _schedule_lvm_logical_volumes(storage, container, scheme,
-                                      requests_by_disk[disk_name])
+                                      requests_by_disk[disk_name],
+                                      pinned_mountpoints=pinned_mountpoints)
 
 
-def _schedule_lvm_logical_volumes(storage, container, scheme, requests):
+def _schedule_lvm_logical_volumes(storage, container, scheme, requests,
+                                  pinned_mountpoints=None):
     """Schedule creation of logical volumes in a volume group.
 
     :param storage: the storage object
@@ -642,9 +648,14 @@ def _schedule_lvm_logical_volumes(storage, container, scheme, requests):
     :type scheme: int
     :param requests: list of partitioning requests
     :type requests: list of :class:`~.storage.partspec.PartSpec` instances
+    :param pinned_mountpoints: mount points the user pinned to the disk
+                               of this volume group; their requests are
+                               always scheduled, see below
+    :type pinned_mountpoints: list of str or None
     """
     thinp = scheme == AUTOPART_TYPE_LVM_THINP
     pool = None
+    pinned_mountpoints = pinned_mountpoints or ()
 
     for request in requests:
         if not request.lv:
@@ -657,8 +668,21 @@ def _schedule_lvm_logical_volumes(storage, container, scheme, requests):
             storage.create_device(pool)
             container.thpool_reserve = DEFAULT_THPOOL_RESERVE
 
+        # The required space of a request is an estimate for the pooled
+        # default layout. It must not drop a request the user explicitly
+        # pinned to this disk: the pinned volume group is smaller than
+        # the pool by construction, so the estimate would silently
+        # discard the pinned mount point (for example /home on a disk
+        # smaller than the default layout's 50 GiB estimate).
         if request.required_space and request.required_space > container.size:
-            continue
+            if request.mountpoint not in pinned_mountpoints:
+                continue
+
+            log.debug("Scheduling the pinned mount point %s in the volume "
+                      "group %s despite its required space %s exceeding "
+                      "the size of the volume group.",
+                      request.mountpoint, container.name,
+                      request.required_space)
 
         if request.fstype is None:
             request.fstype = storage.default_fstype

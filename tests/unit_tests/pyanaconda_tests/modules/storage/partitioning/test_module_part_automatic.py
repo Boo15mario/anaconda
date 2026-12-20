@@ -1396,3 +1396,79 @@ class AutomaticPartitioningUtilsTestCase(unittest.TestCase):
             "/home": [vg_home],
             None: [vg_root]
         }
+
+    def test_schedule_volumes_with_pinned_small_disks(self):
+        """Test the schedule_volumes function with pinned small disks.
+
+        Regression test: the required space of a request is an estimate
+        for the pooled default layout (for example, 50 GiB for /home in
+        the default partitioning). It must not silently drop a mount
+        point the user pinned to a disk smaller than the estimate,
+        while unpinned requests keep the upstream behavior and are
+        still dropped by the check.
+        """
+        storage = Mock()
+        storage.default_fstype = "xfs"
+
+        vg_root = Mock()
+        vg_root.size = Size("30 GiB")
+        vg_home = Mock()
+        vg_home.size = Size("40 GiB")
+        storage.new_vg.side_effect = [vg_root, vg_home]
+
+        pv_1 = self._get_pv(self._get_disk("sda"))
+        pv_2 = self._get_pv(self._get_disk("sdb"))
+        vg_root.parents = [pv_1]
+        vg_home.parents = [pv_2]
+
+        requests = [
+            PartSpec(
+                mountpoint="/",
+                fstype="xfs",
+                size=Size("1 GiB"),
+                max_size=Size("70 GiB"),
+                grow=True,
+                lv=True,
+                required_space=Size("50 GiB")
+            ),
+            PartSpec(
+                mountpoint="/home",
+                fstype="xfs",
+                size=Size("512 MiB"),
+                grow=True,
+                lv=True,
+                required_space=Size("50 GiB")
+            ),
+            PartSpec(
+                mountpoint="/var",
+                fstype="xfs",
+                size=Size("1 GiB"),
+                grow=True,
+                lv=True,
+                required_space=Size("50 GiB")
+            )
+        ]
+
+        schedule_volumes(
+            storage,
+            devices=[pv_1, pv_2],
+            scheme=AUTOPART_TYPE_LVM,
+            requests=requests,
+            mount_point_disks={"/": "sda", "/home": "sdb"}
+        )
+
+        # The pinned root and home volumes are created in their volume
+        # groups even though their required space exceeds the size of
+        # the pinned disk. The unpinned /var request is routed to the
+        # root volume group and still dropped by the required space
+        # check, as in the upstream code.
+        parents_by_mountpoint = {}
+
+        for lv_call in storage.new_lv.call_args_list:
+            parents_by_mountpoint[lv_call.kwargs["mountpoint"]] = \
+                lv_call.kwargs["parents"]
+
+        assert parents_by_mountpoint == {
+            "/": [vg_root],
+            "/home": [vg_home]
+        }
